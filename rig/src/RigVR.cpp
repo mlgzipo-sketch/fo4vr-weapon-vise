@@ -117,16 +117,7 @@ namespace
 
     std::string pouchModel(int kind) { return std::string("RigVR\\Custom\\Pouch") + kKindNames[kind] + ".nif"; }
 
-    // how close the palm must be to a pouch's middle to use / take it
-    float reachOf(int kind) noexcept
-    {
-        switch (kind) {
-        case kSling: return 18.0f;
-        case kHolster: return 10.0f;
-        case kDump: return 11.0f;
-        default: return 8.0f;
-        }
-    }
+    float reachOf(int kind) noexcept;
 
     // how far the middle of a pouch is out from where it hangs (its back)
     float depthOf(int kind) noexcept
@@ -167,7 +158,12 @@ namespace
         float mouthRadius{ 12.0f };    // a chem / food from a pouch this close to the mouth is used
         float holsterCooldown{ 1.0f };
         float upSnapDegrees{ 25.0f };  // a pouch held this close to upright hangs straight
-        float areaSmooth{ 7.0f };      // the faces of an area this close to where a pouch hangs set which way it faces
+        float holsterReach{ 16.0f };   // the palm / gun this close to a holster's middle puts the gun in / takes it
+        float slingReach{ 24.0f };     // ..to a carbine holder's middle
+        float dumpReach{ 11.0f };      // ..to the bag's middle
+        float catchFactor{ 2.0f };     // a gun let go this many reaches from an empty holster still goes in
+        int   buzzStrength{ 3999 };    // put away / drawn: pulse length (microseconds, at most 3999)..
+        int   buzzPulses{ 6 };         // ..repeated this many frames
         float shoulderX{ 14.7f };      // the mannequin's shoulders in its own space (right, forward, up)
         float shoulderY{ -3.4f };
         float shoulderZ{ 105.0f };
@@ -179,6 +175,17 @@ namespace
     };
     Settings g_settings;
 
+    // how close the palm must be to a pouch's middle to use / take it
+    float reachOf(int kind) noexcept
+    {
+        switch (kind) {
+        case kSling: return g_settings.slingReach;
+        case kHolster: return g_settings.holsterReach;
+        case kDump: return g_settings.dumpReach;
+        default: return 8.0f;
+        }
+    }
+
     void loadSettings() noexcept
     {
         struct Entry { const char* key; int type; void* value; };
@@ -188,7 +195,9 @@ namespace
             { "bMessages", 0, &s.messages }, { "fHoldRadius", 2, &s.holdRadius }, { "fSnapRadius", 2, &s.snapRadius },
             { "fShowAreas", 2, &s.showAreas }, { "fMannequinReach", 2, &s.mannequinReach }, { "fWearRadius", 2, &s.wearRadius },
             { "fWearWindow", 2, &s.wearWindow }, { "fPackSeconds", 2, &s.packSeconds }, { "fStoreRadius", 2, &s.storeRadius },
-            { "fMouthRadius", 2, &s.mouthRadius }, { "fHolsterCooldown", 2, &s.holsterCooldown }, { "fUpSnapDegrees", 2, &s.upSnapDegrees }, { "fAreaSmooth", 2, &s.areaSmooth },
+            { "fMouthRadius", 2, &s.mouthRadius }, { "fHolsterCooldown", 2, &s.holsterCooldown }, { "fUpSnapDegrees", 2, &s.upSnapDegrees },
+            { "fHolsterReach", 2, &s.holsterReach }, { "fSlingReach", 2, &s.slingReach }, { "fDumpReach", 2, &s.dumpReach },
+            { "fCatchFactor", 2, &s.catchFactor }, { "iBuzzStrength", 1, &s.buzzStrength }, { "iBuzzPulses", 1, &s.buzzPulses },
             { "fShoulderX", 2, &s.shoulderX }, { "fShoulderY", 2, &s.shoulderY }, { "fShoulderZ", 2, &s.shoulderZ }, { "fHeadZ", 2, &s.headZ }, { "fBodyScale", 2, &s.bodyScale }, { "fBodyScaleZ", 2, &s.bodyScaleZ },
         };
         try {
@@ -434,7 +443,12 @@ namespace
     // A copied gun is drawn whatever the hand's copy was: nothing in it hidden, faded nodes fully shown.
     void unhideCopy(RE::NiAVObject* root) noexcept
     {
-        forEachNode(root, [&](RE::NiAVObject* object, int) {
+        forEachNode(root, [&](RE::NiAVObject* object, int depth) {
+            // the hand's model is hidden by the game when the gun is put away: the copy and the model root under it
+            // are shown again (parts inside the model keep their own hidden mark)
+            if (depth <= 1) {
+                object->flags.flags &= ~static_cast<std::uint64_t>(1);
+            }
             const auto* rtti = object->GetRTTI();
             if (rtti && rtti->GetName() && std::strcmp(rtti->GetName(), "BSFadeNode") == 0) {
                 auto& fade = static_cast<RE::BSFadeNode*>(object)->GetFadeNodeRuntimeData();
@@ -915,6 +929,10 @@ namespace
         }
     }
 
+    // a long strong buzz (a gun put away / drawn / lost): one pulse each frame for a few frames
+    std::array<int, 2> g_buzzLeft{ 0, 0 };
+    void strongBuzz(int index) noexcept { g_buzzLeft[index & 1] = std::max(1, g_settings.buzzPulses); }
+
     struct Hand
     {
         bool         valid{ false };
@@ -932,6 +950,10 @@ namespace
     {
         auto& hand = g_hands[index];
         hand.previousGrip = hand.grip;
+        if (g_buzzLeft[index] > 0) {
+            --g_buzzLeft[index];
+            buzz(index, static_cast<unsigned short>(std::clamp(g_settings.buzzStrength, 100, 3999)));
+        }
         hand.valid = false;
         hand.grip = false;
         const auto device = controllerOf(index);
@@ -1042,7 +1064,7 @@ namespace
         bool stateArrived{ false };
         std::uint32_t mannequinArrived{ 0 };
         bool mannequinChanged{ false };
-        std::array<std::uint32_t, 1 + kRigItem> forms{};   // 0 kit, 1..6 pouch items, 7 the rig item
+        std::array<std::uint32_t, 2 + kRigItem> forms{};   // 0 kit, 1..6 pouch items, 7 the rig item, 8 the mannequin (built in the workshop)
         std::string hudText;
     } g_shared;
 
@@ -1143,6 +1165,8 @@ namespace
         switch (message) {
         case 2: queueHud("Не получилось достать предмет"); break;
         case 3: queueHud("Не получилось поставить манекен"); break;
+        case 21: queueHud("Этот манекен построен в мастерской: убери его там (режим мастерской, разобрать)"); break;
+        case 22: queueHud("Разгрузка: манекен теперь строится в мастерской (Декор, манекены). Разгрузка с подсумками будет на нём"); break;
         case 20: queueHud("Разгрузка: в инвентаре (Разное) манекен. Выбрось его из Пип-Боя, чтобы поставить; разгрузка с подсумками уже на нём"); break;
         default: break;
         }
@@ -1677,21 +1701,19 @@ namespace
         if (s.area < 0 || length(bestNormal) < 0.5f) {
             return s;
         }
-        // out of the rig: away from the body's middle line; the area's faces around the point are averaged, so the pouch
-        // is not turned by one small face
-        const RE::NiPoint3 radial{ bestPoint.x, bestPoint.y, 0.0f };
-        RE::NiPoint3 sum{};
-        for (const auto& t : g_def.areas[s.area].tris) {
-            const auto c = (t[0] + t[1] + t[2]) * (1.0f / 3.0f);
-            const float d = distance(c, bestPoint);
-            if (d > g_settings.areaSmooth) continue;
-            auto n = cross(t[1] - t[0], t[2] - t[0]);   // its length weighs it by its size
-            if (dot(n, radial) < 0.0f) n = n * -1.0f;
-            sum += n * (1.0f - d / (g_settings.areaSmooth * 1.5f));
-        }
-        RE::NiPoint3 out = length(sum) > 1.0e-4f ? normalized(sum) : bestNormal;
-        if (dot(out, radial) < 0.0f) {
-            out = out * -1.0f;
+        // which way it faces is fixed, not taken from the faces (the area is uneven): on the chest straight forward, on
+        // the back straight back, on the belt straight out from the body's middle line; always level
+        RE::NiPoint3 out{};
+        const auto& areaName = g_def.areas[s.area].name;
+        if (areaName == "Chest") {
+            out = { 0.0f, 1.0f, 0.0f };
+        } else if (areaName == "Back") {
+            out = { 0.0f, -1.0f, 0.0f };
+        } else {
+            out = { bestPoint.x, bestPoint.y, 0.0f };
+            out = length(out) > 1.0e-3f ? normalized(out) : RE::NiPoint3{ bestNormal.x, bestNormal.y, 0.0f };
+            if (length(out) < 0.5f) out = { 0.0f, 1.0f, 0.0f };
+            out = normalized(out);
         }
         const RE::NiPoint3 worldUp{ 0.0f, 0.0f, 1.0f };
         auto upright = normalized(worldUp - out * dot(worldUp, out));
@@ -1734,10 +1756,65 @@ namespace
         int drawPouch{ -1 };                  // a gun asked from this pouch: checked a moment later
         std::uint32_t drawForm{ 0 };
         Clock::time_point drawAt{};
+        std::uint32_t droppedForm{ 0 };       // a gun let go away from any holster: checked a moment later
+        int droppedHand{ 0 };
+        Clock::time_point droppedAt{};
         std::map<std::uint32_t, std::uint32_t> counts;   // guns you have (the one in the hand and those put away)
         bool wearArmed{ true };
         bool bodyLogged{ false };
+        Clock::time_point mannequinScanAt{};
     } g_state;
+
+    // 0.5: the mannequin is built in the workshop. The rig belongs to the mannequin it was hung on; when that one is gone
+    // (scrapped, or none yet) the nearest built one in your cell takes it.
+    void findMannequin(RE::PlayerCharacter* player, Clock::time_point now) noexcept
+    {
+        if (now - g_state.mannequinScanAt < std::chrono::seconds(1)) {
+            return;
+        }
+        g_state.mannequinScanAt = now;
+        std::uint32_t base = 0;
+        {
+            std::scoped_lock guard(g_shared.lock);
+            base = g_shared.forms[kRigItem + 1];
+        }
+        if (!base) {
+            return;
+        }
+        if (auto* current = lookupRef(g_rig.mannequin); current && !current->IsDeleted() && !current->IsDisabled()) {
+            return;   // still standing (also when its cell is not loaded now)
+        }
+        auto* cell = player->GetParentCell();
+        if (!cell || !readable(cell, sizeof(RE::TESObjectCELL))) {
+            return;
+        }
+        const auto count = cell->references.size();
+        if (count > 100000) {
+            return;
+        }
+        RE::TESObjectREFR* best = nullptr;
+        float bestDistance = 1.0e9f;
+        const auto at = player->GetPosition();
+        for (std::uint32_t i = 0; i < count; ++i) {
+            auto* ref = cell->references[i].get();
+            if (!ref || !readable(ref, sizeof(RE::TESObjectREFR)) || ref->IsDisabled() || ref->IsDeleted()) continue;
+            auto* form = ref->GetObjectReference();
+            if (!form || !readable(form, sizeof(RE::TESForm)) || form->GetFormID() != base) continue;
+            const float d = distance(ref->GetPosition(), at);
+            if (d < bestDistance) {
+                bestDistance = d;
+                best = ref;
+            }
+        }
+        if (best && best->GetFormID() != g_rig.mannequin) {
+            {
+                std::scoped_lock guard(g_rigLock);
+                g_rig.mannequin = best->GetFormID();
+            }
+            note("Mannequin found: %08X (%.0f away)", g_rig.mannequin, bestDistance);
+            markDirty();
+        }
+    }
 
     // Items dropped from a pouch into a hand: a chem / food among them is used at the mouth.
     struct InHand
@@ -1958,7 +2035,7 @@ namespace
                     g_rig.mannequin = 0;
                 }
                 sound(1);
-                hud("Манекен сложен в инвентарь");
+                hud("Манекен убран");
                 markDirty();
                 return;
             }
@@ -2093,7 +2170,7 @@ namespace
     // the holster / carbine holder the gun in the hand is put into: the palm or the middle of the gun at it
     // (with a gun in the hand only empty places count, with an empty hand only full ones: a full holster near the
     // carbine holder must not take its turn)
-    int gunPlaceNear(const Holder& h, const RE::NiPoint3& palmBody, bool withMiddle) noexcept
+    int gunPlaceNear(const Holder& h, const RE::NiPoint3& palmBody, bool withMiddle, float factor = 1.0f) noexcept
     {
         RE::NiPoint3 middle{};
         const bool hasMiddle = withMiddle && palmInBody(h, g_gunSnapshot.middle, middle);
@@ -2105,7 +2182,7 @@ namespace
             if ((p.total() > 0) == withMiddle) continue;
             float d = distance(pouchMiddle(p), palmBody);
             if (hasMiddle) d = std::min(d, distance(pouchMiddle(p), middle));
-            const float ratio = d / reachOf(p.kind);
+            const float ratio = d / (reachOf(p.kind) * factor);
             if (ratio < bestRatio) {
                 bestRatio = ratio;
                 best = static_cast<int>(i);
@@ -2195,6 +2272,18 @@ namespace
             }
         }
 
+        // a gun let go away from the holsters: if it really left the hand, say so loudly (it is on the ground now)
+        if (st.droppedForm && now - st.droppedAt > std::chrono::milliseconds(350)) {
+            if (!gunNow || gunNow->GetFormID() != st.droppedForm) {
+                note("Gun %08X let go away from the holsters: it is on the ground", st.droppedForm);
+                hud("Оружие выпало! Оно на земле");
+                sound(0);
+                strongBuzz(st.droppedHand);
+                strongBuzz(st.droppedHand ^ 1);
+            }
+            st.droppedForm = 0;
+        }
+
         // an item let go in the bag a moment ago that was not found then
         if (st.bagPouch >= 0) {
             if (now - st.bagAt > std::chrono::milliseconds(400) || st.bagPouch >= static_cast<int>(g_rig.pouches.size())) {
@@ -2218,8 +2307,16 @@ namespace
             RE::NiPoint3 palm;
             if (!palmInBody(h, hand.palm, palm)) continue;
             const bool gunHand = hi == g_settings.gunHand;
-            int index = gunHand ? gunPlaceNear(h, palm, gun != nullptr) : -1;
+            // a gun let go a little off an empty holster still goes in (so it is not dropped and lost)
+            const bool letGoGun = gunHand && gun && hand.released();
+            int index = gunHand ? gunPlaceNear(h, palm, gun != nullptr, letGoGun ? std::max(1.0f, g_settings.catchFactor) : 1.0f) : -1;
             if (index < 0) index = nearestPouch(palm);
+            if (letGoGun && !cooling && (index < 0 || g_rig.pouches[index].kind != kDump) &&
+                !(index >= 0 && (g_rig.pouches[index].kind == kHolster || g_rig.pouches[index].kind == kSling) && g_rig.pouches[index].total() == 0)) {
+                st.droppedForm = gun->GetFormID();
+                st.droppedHand = hi;
+                st.droppedAt = now;
+            }
             // a light buzz when the hand comes into a holster, carbine holder or the bag
             if (index != st.zone[hi]) {
                 st.zone[hi] = index;
@@ -2245,8 +2342,8 @@ namespace
                     st.lastGun = nullptr;
                     st.countedGun = nullptr;
                     hud(pouch.kind == kSling ? "Оружие в держателе" : "Оружие в кобуре");
-                    sound(0);
-                    buzz(hi, 2500);
+                    sound(4);
+                    strongBuzz(hi);
                     markDirty();
                     continue;
                 }
@@ -2261,8 +2358,8 @@ namespace
                         st.drawPouch = index;
                         st.drawForm = form;
                         st.drawAt = now;
-                        sound(1);
-                        buzz(hi, 2000);
+                        sound(5);
+                        strongBuzz(hi);
                     } else {
                         hud("Этого оружия у тебя больше нет");
                     }
@@ -2400,6 +2497,7 @@ namespace
                     }
                     g_rig.mannequin = mannequin;
                 }
+                g_state.mannequinScanAt = now;
                 note("Mannequin set up: %08X", mannequin);
                 hud(g_rig.rigOn && !g_rig.worn ? "Манекен поставлен, разгрузка на нём" : "Манекен поставлен");
                 markDirty();
@@ -2420,6 +2518,7 @@ namespace
         beginFrameModels();
         const bool menu = menuOpen();
 
+        findMannequin(player, now);
         auto* mannequin = lookupRef(g_rig.mannequin);
         if (mannequin && (mannequin->IsDeleted() || mannequin->IsDisabled())) {
             mannequin = nullptr;

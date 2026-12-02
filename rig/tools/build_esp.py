@@ -5,7 +5,8 @@ Records (FormIDs fixed: a save keeps the quest and the items by id, never renumb
   STAT RigVR_Mannequin / Rig / Ghost / Cursor / Pouch*   what the plugin draws (models from build_models.py)
   MISC RigVR_Kit                                         the folded mannequin: drop it from the Pip-Boy to set it up
   MISC RigVR_Item*                                       the pouches as inventory items
-  SOUN RigVR_Snd*                                        vanilla sounds: snap, pick up, focus, put in
+  SOUN RigVR_Snd*                                        vanilla sounds: snap, pick up, focus, put in, holster, draw
+  COBJ RigVR_co_Mannequin                                the mannequin in the workshop (Decorations > display / armor racks)
   FLST RigVR_Stats / RigVR_PouchItems / RigVR_Sounds
   QUST RigVR_Quest                                       start-game-enabled, runs RigVRMain
 Plain .esp, form version 131, master Fallout4.esm; works in Fallout 4 VR.
@@ -34,6 +35,8 @@ IDS.update({'RigVR_SndSnap': 0x811, 'RigVR_SndPickUp': 0x812, 'RigVR_SndFocus': 
 # 0.4: the pouches are real items hung on the rig by hand; three magazine pouches replace the old one; the rig is an item
 IDS.update({'RigVR_ItemMagPistol': 0x81B, 'RigVR_ItemMagRifle': 0x81C, 'RigVR_ItemMagUniversal': 0x81D,
             'RigVR_ItemRigBase': 0x81E, 'RigVR_OldItems': 0x81F})
+# 0.5: loud sounds for a gun put away / drawn; the mannequin is built in the workshop
+IDS.update({'RigVR_SndHolster': 0x820, 'RigVR_SndDraw': 0x821, 'RigVR_co_Mannequin': 0x822})
 
 
 def zstr(s): return s.encode('latin1') + b'\0'
@@ -64,7 +67,9 @@ def vmad(script, props):
 
 
 # What the plugin draws. Order = static index in the plugin (StatKind): 0 mannequin, 1 rig, 2 ghost, 3 cursor, 4.. pouches.
-stats = [add('STAT', 'RigVR_Mannequin', [sub('OBND', b'\0' * 12), sub('MODL', zstr('RigVR\\Custom\\Mannequin.nif'))]),
+# the mannequin is built in the workshop: real bounds (placing it) and the full name the workshop menu shows
+stats = [add('STAT', 'RigVR_Mannequin', [sub('OBND', struct.pack('<6h', -17, -15, 0, 17, 15, 126)), sub('FULL', zstr('Rig Mannequin')),
+                                         sub('MODL', zstr('RigVR\\Custom\\Mannequin.nif'))]),
          add('STAT', 'RigVR_Rig', [sub('OBND', b'\0' * 12), sub('MODL', zstr('RigVR\\Rig.nif'))]),
          add('STAT', 'RigVR_Ghost', [sub('OBND', b'\0' * 12), sub('MODL', zstr('RigVR\\Ghost.nif'))]),
          add('STAT', 'RigVR_Cursor', [sub('OBND', b'\0' * 12), sub('MODL', zstr('RigVR\\Cursor.nif'))])]
@@ -91,7 +96,9 @@ items = [item('RigVR_Item' + k, n, 'RigVR\\Custom\\ItemPouch' + k + '.nif', i + 
 items.append(item('RigVR_ItemRigBase', 'Rig: Chest Rig', 'RigVR\\Custom\\ItemRigBase.nif', 7, 40, 3.0))
 
 # UIWorkshopModeFocusGreen, ItemSnapSuccess, ItemPickUpMetal1Small (sound descriptors of Fallout4.esm, as WeaponVise uses)
-SOUNDS = [('RigVR_SndSnap', 0x1926A2), ('RigVR_SndPickUp', 0x0196B0), ('RigVR_SndFocus', 0x05FD82), ('RigVR_SndPutIn', 0x0196B0)]
+# 4, 5: WPNPistol10mmEquipDown / WPNPistol10mmEquipUp (a gun put in the holster / drawn from it)
+SOUNDS = [('RigVR_SndSnap', 0x1926A2), ('RigVR_SndPickUp', 0x0196B0), ('RigVR_SndFocus', 0x05FD82), ('RigVR_SndPutIn', 0x0196B0),
+          ('RigVR_SndHolster', 0x033FDF), ('RigVR_SndDraw', 0x021B9A)]
 sounds = [add('SOUN', e, [sub('OBND', b'\0' * 12), sub('SDSC', struct.pack('<I', d))]) for e, d in SOUNDS]
 
 def flst(edid, forms):
@@ -101,13 +108,22 @@ flst_items = flst('RigVR_PouchItems', items)
 flst_sounds = flst('RigVR_Sounds', sounds)
 flst_old = flst('RigVR_OldItems', old_items)
 
-props = [prop_obj('RigVR_Stats', flst_stats), prop_obj('RigVR_PouchItems', flst_items),
+# workshop recipe: Decorations > display cases > armor racks (where the vanilla mannequins are), steel 4, cloth 2, adhesive 1
+C_STEEL, C_CLOTH, C_ADHESIVE = 0x1FABD, 0x1223C7, 0x1FAA5
+add('COBJ', 'RigVR_co_Mannequin', [sub('YNAM', struct.pack('<I', 0x2B014)), sub('ZNAM', struct.pack('<I', 0x2B015)),
+                                   sub('FVPA', struct.pack('<6I', C_STEEL, 4, C_CLOTH, 2, C_ADHESIVE, 1)),
+                                   sub('DESC', struct.pack('<I', 0)), sub('CNAM', struct.pack('<I', stats[0])),
+                                   sub('BNAM', struct.pack('<I', 0x8280B)), sub('FNAM', struct.pack('<I', 0x249FB7)),
+                                   sub('INTV', struct.pack('<HH', 1, 0))])
+WORKSHOP_ITEM_KEYWORD = 0x54BA6
+
+props = [prop_obj('RigVR_Stats', flst_stats), prop_obj('WorkshopItemKeyword', WORKSHOP_ITEM_KEYWORD), prop_obj('RigVR_PouchItems', flst_items),
          prop_obj('RigVR_Sounds', flst_sounds), prop_obj('Kit', kit), prop_obj('RigVR_OldItems', flst_old)]
 add('QUST', 'RigVR_Quest', [sub('VMAD', vmad('RigVRMain', props)), sub('FULL', zstr('Rig VR')),
                             sub('DNAM', bytes.fromhex('110000000000000000000000')), sub('NEXT', b''),
                             sub('ANAM', struct.pack('<I', 0))])
 
-ORDER = ['SOUN', 'STAT', 'MISC', 'QUST', 'FLST']
+ORDER = ['SOUN', 'STAT', 'MISC', 'COBJ', 'QUST', 'FLST']
 nrec = sum(len(recs[t]) for t in ORDER)
 tes4 = record('TES4', 0, [sub('HEDR', struct.pack('<fII', 1.0, nrec, max(IDS.values()) + 1)), sub('CNAM', zstr('Aleshon')),
                           sub('SNAM', zstr('RigVR: a load-bearing rig on a mannequin, pouches you reach by hand (VR).')),

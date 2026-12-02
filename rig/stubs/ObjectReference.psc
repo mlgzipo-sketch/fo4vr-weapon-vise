@@ -34,3 +34,4 @@ EndEvent
 float Function GetAngleZ() native
 Event OnContainerChanged(ObjectReference akNewContainer, ObjectReference akOldContainer)
 EndEvent
+ObjectReference Function GetLinkedRef(Keyword apKeyword = None) native

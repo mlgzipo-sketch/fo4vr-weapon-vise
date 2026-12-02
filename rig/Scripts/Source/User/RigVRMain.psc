@@ -5,8 +5,9 @@ objects it draws with, moves items between the inventory and the hands, and keep
 FormList Property RigVR_Stats Auto Const        ; 0 mannequin, 1 rig, 2 free place, 3 cursor, 4.. pouches (type 1..6)
 FormList Property RigVR_PouchItems Auto Const   ; pouch items kind 1..6, then the rig item (kind 7)
 FormList Property RigVR_OldItems Auto Const     ; pouch items of 0.1-0.3, taken out of the inventory
-FormList Property RigVR_Sounds Auto Const       ; 0 snap, 1 pick up, 2 focus, 3 put in
-MiscObject Property Kit Auto Const              ; the folded mannequin
+FormList Property RigVR_Sounds Auto Const       ; 0 snap, 1 pick up, 2 focus, 3 put in, 4 holster, 5 draw
+MiscObject Property Kit Auto Const              ; the folded mannequin (before 0.5; now built in the workshop)
+Keyword Property WorkshopItemKeyword Auto Const ; a mannequin built in the workshop is linked to it by this
 
 int Property TimerPoll = 1 AutoReadOnly
 int Property MaxSpawned = 128 AutoReadOnly
@@ -17,6 +18,7 @@ int SpawnedNext
 bool Busy
 bool KitGiven
 int KitsToIgnore             ; kits this script removes itself: their 'dropped' event sets nothing up
+bool WorkshopNoted           ; 0.5: told once that the mannequin is built in the workshop now
 bool SlingGiven             ; 0.2: the back sling came after the first starter kit
 
 Event OnInit()
@@ -24,11 +26,8 @@ Event OnInit()
 	Spawned = new ObjectReference[128]
 	SendForms()
 	SendState()
-	if !KitGiven
-		KitGiven = true
-		SlingGiven = true
-		GiveStarterKit()
-	endif
+	KitGiven = true
+	SlingGiven = true
 	GiveNewItems()
 	StartTimer(0.1, TimerPoll)
 EndEvent
@@ -57,16 +56,21 @@ Function GiveNewItems()
 			i += 1
 		endwhile
 	endif
-	; 0.4 test build set up a mannequin for every old item it took away (each one folded the last into a kit): one kit is enough
+	; 0.5: the mannequin is built in the workshop; the folded mannequin item is not used any more
 	int kits = Game.GetPlayer().GetItemCount(Kit)
-	if kits > 1
-		KitsToIgnore += kits - 1
-		Game.GetPlayer().RemoveItem(Kit, kits - 1, true)
+	if kits > 0
+		KitsToIgnore += kits
+		Game.GetPlayer().RemoveItem(Kit, kits, true)
+	endif
+	if !WorkshopNoted
+		WorkshopNoted = true
+		RigVR.Notify(22)
 	endif
 EndFunction
 
 Function SendForms()
 	RigVR.SetForm(0, Kit.GetFormID())
+	RigVR.SetForm(8, RigVR_Stats.GetAt(0).GetFormID())
 	int i = 0
 	while i < RigVR_PouchItems.GetSize()
 		RigVR.SetForm(i + 1, RigVR_PouchItems.GetAt(i).GetFormID())
@@ -213,11 +217,14 @@ Function Handle()
 		elseif cmd == 13
 			Saved = RigVR.GetState()
 		elseif cmd == 14
-			if r
+			; a mannequin built in the workshop is scrapped there (its parts come back); an old one (set up from the
+			; folded item before 0.5) is just taken away
+			if r && WorkshopItemKeyword && r.GetLinkedRef(WorkshopItemKeyword)
+				RigVR.Notify(21)
+			elseif r
 				r.Disable()
 				r.Delete()
 			endif
-			player.AddItem(Kit, 1, true)
 		endif
 		n += 1
 		cmd = RigVR.PollCommand()
